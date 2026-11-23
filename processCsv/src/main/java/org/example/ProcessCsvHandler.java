@@ -14,11 +14,14 @@ import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient;
 
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
+import java.math.BigDecimal;
+import java.math.BigInteger;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Pattern;
 
 public class ProcessCsvHandler implements RequestHandler<Map<String, Object>, Void> {
 
@@ -31,6 +34,8 @@ public class ProcessCsvHandler implements RequestHandler<Map<String, Object>, Vo
 
     //instancia de ObjectMapper para convertir los registros CSV a JSON
     private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
+    private static final Pattern JSON_NUMBER_PATTERN =
+            Pattern.compile("-?(?:0|[1-9]\\d*)(?:\\.\\d+)?(?:[eE][+-]?\\d+)?");
 
     // instancia de S3Client para interactuar con Amazon S3
         private static final S3Client S3_CLIENT = S3Client.builder()
@@ -46,7 +51,9 @@ public class ProcessCsvHandler implements RequestHandler<Map<String, Object>, Vo
             throw new IllegalArgumentException("The S3 event contains no Records");
         }
 
-        // por cada registro extrae usando objetos clave : valor el bucket y la key del objeto CSV, luego llama a processCsv para procesarlo
+        // por cada registro  valida que el formato del objeto sea clave : valor
+        // y extrae cada map interno necsario para obtener el bucket y la key del objeto CSV
+        //  llama al metodo processCsv para procesarlo
         for (Object recordValue : records) {
             Map<?, ?> record = requiredObject(recordValue, "Records entry");
             Map<?, ?> s3 = requiredObject(record.get("s3"), "s3");
@@ -61,6 +68,7 @@ public class ProcessCsvHandler implements RequestHandler<Map<String, Object>, Vo
         return null;
     }
 
+    //metodo que mira que el formato del objeto "value" sea clave : valor, si no lanza una excepción con el nombre del campo que falta o es inválido
     private static Map<?, ?> requiredObject(Object value, String fieldName) {
         if (value instanceof Map<?, ?> map) {
             return map;
@@ -104,9 +112,9 @@ public class ProcessCsvHandler implements RequestHandler<Map<String, Object>, Vo
             }
 
             for (CSVRecord csvRecord : parser) {
-                Map<String, String> row = new LinkedHashMap<>();
+                Map<String, Object> row = new LinkedHashMap<>();
                 for (String header : headers) {
-                    row.put(header, csvRecord.get(header));
+                    row.put(header, inferCsvValue(csvRecord.get(header)));
                 }
 
                 String userId = csvRecord.get(USER_ID_COLUMN);
@@ -129,6 +137,26 @@ public class ProcessCsvHandler implements RequestHandler<Map<String, Object>, Vo
             throw new RuntimeException(
                     "Failed to process CSV s3://" + sourceBucket + "/" + sourceKey, exception);
         }
+    }
+
+    private static Object inferCsvValue(String value) {
+        if ("true".equalsIgnoreCase(value)) {
+            return true;
+        }
+        if ("false".equalsIgnoreCase(value)) {
+            return false;
+        }
+        if (JSON_NUMBER_PATTERN.matcher(value).matches()) {
+            try {
+                if (value.contains(".") || value.contains("e") || value.contains("E")) {
+                    return new BigDecimal(value);
+                }
+                return new BigInteger(value);
+            } catch (NumberFormatException ignored) {
+                // Keep values that cannot be represented as numbers as strings.
+            }
+        }
+        return value;
     }
 
     // valida que las variables de entorno existan y no estén vacías, si no lanza una excepción
